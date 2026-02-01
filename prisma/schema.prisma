@@ -1,0 +1,335 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  OPERADOR
+}
+
+enum UserStatus {
+  ACTIVE
+  PAUSED
+  INACTIVE
+}
+
+enum ProductCategory {
+  GRUA
+  TORRE_TRAMO
+  ACESSORIO
+  CONFIGURACAO
+}
+
+enum PriceStatus {
+  UPDATED
+  NEEDS_REVIEW
+}
+
+enum QuoteStatus {
+  DRAFT
+  FINALIZED
+  CANCELED
+}
+
+enum LeadOrigin {
+  SITE_FORM
+  WHATSAPP
+  MANUAL
+}
+
+enum Currency {
+  BRL
+  USD
+  EUR
+}
+
+enum Incoterm {
+  EXW
+  FOB
+  CIF
+  DAP
+  DDP
+}
+
+enum AuditAction {
+  CREATE
+  UPDATE
+  DELETE
+  LOGIN
+  LOGOUT
+  FINALIZE_QUOTE
+  MOVE_LEAD
+  CONVERT_LEAD
+}
+
+// ============= USUÁRIOS =============
+model User {
+  id        String     @id @default(cuid())
+  email     String     @unique
+  name      String
+  password  String
+  role      UserRole   @default(OPERADOR)
+  status    UserStatus @default(ACTIVE)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  // Relações
+  quotes      Quote[]
+  leads       Lead[]
+  auditLogs   AuditLog[]
+  createdBy   User?      @relation("UserCreatedBy", fields: [createdById], references: [id])
+  createdById String?
+  usersCreated User[]    @relation("UserCreatedBy")
+
+  @@map("users")
+}
+
+// ============= CLIENTES =============
+model Client {
+  id               String   @id @default(cuid())
+  name             String
+  type             String   // PJ ou PF
+  country          String   @default("Brasil")
+  address          String
+  city             String
+  state            String?
+  postalCode       String?
+  fiscalDocType    String   // CNPJ, CPF, Tax ID, VAT, EIN, etc
+  fiscalDocNumber  String
+  contactName      String
+  contactPosition  String?
+  contactPhone     String
+  contactEmail     String
+  preferredLanguage String  @default("pt-BR") // pt-BR, en, es
+  notes            String?  @db.Text
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  // Relações
+  quotes Quote[]
+  leads  Lead[]
+
+  @@map("clients")
+}
+
+// ============= PRODUTOS/CATÁLOGO =============
+model Product {
+  id           String          @id @default(cuid())
+  name         String
+  category     ProductCategory
+  basePrice    Decimal         @db.Decimal(12, 2)
+  priceStatus  PriceStatus     @default(UPDATED)
+  isActive     Boolean         @default(true)
+  notes        String?         @db.Text
+  compatibility String?        @db.Text
+  specifications Json?         // Para specs adicionais flexíveis
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  // Relações
+  quoteItems QuoteItem[]
+
+  @@map("products")
+}
+
+// ============= REGRAS DE DESCONTO =============
+model DiscountRule {
+  id              String          @id @default(cuid())
+  name            String
+  category        ProductCategory?
+  productId       String?
+  maxDiscountPercent Decimal      @db.Decimal(5, 2)
+  isGlobal        Boolean         @default(false)
+  requiresApproval Boolean        @default(false)
+  approvalThreshold Decimal?      @db.Decimal(12, 2)
+  isActive        Boolean         @default(true)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  @@map("discount_rules")
+}
+
+// ============= PIPELINE STAGES =============
+model PipelineStage {
+  id        String   @id @default(cuid())
+  name      String
+  order     Int
+  color     String   @default("#3B82F6")
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relações
+  leads        Lead[]
+  leadHistories LeadHistory[] @relation("FromStage")
+  leadHistoriesTo LeadHistory[] @relation("ToStage")
+
+  @@map("pipeline_stages")
+}
+
+// ============= LEADS =============
+model Lead {
+  id            String        @id @default(cuid())
+  name          String
+  company       String?
+  phone         String
+  email         String?
+  origin        LeadOrigin
+  notes         String?       @db.Text
+  stageId       String
+  ownerId       String
+  clientId      String?       // Quando convertido
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  // Relações
+  stage         PipelineStage @relation(fields: [stageId], references: [id])
+  owner         User          @relation(fields: [ownerId], references: [id])
+  client        Client?       @relation(fields: [clientId], references: [id])
+  quotes        Quote[]
+  histories     LeadHistory[]
+
+  @@map("leads")
+}
+
+// ============= HISTÓRICO DE LEADS =============
+model LeadHistory {
+  id          String        @id @default(cuid())
+  leadId      String
+  fromStageId String
+  toStageId   String
+  movedById   String
+  movedAt     DateTime      @default(now())
+
+  // Relações
+  lead        Lead          @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  fromStage   PipelineStage @relation("FromStage", fields: [fromStageId], references: [id])
+  toStage     PipelineStage @relation("ToStage", fields: [toStageId], references: [id])
+
+  @@map("lead_histories")
+}
+
+// ============= ORÇAMENTOS/PROPOSTAS =============
+model Quote {
+  id                 String      @id @default(cuid())
+  quoteNumber        String      @unique
+  clientId           String
+  ownerId            String
+  leadId             String?
+  status             QuoteStatus @default(DRAFT)
+  
+  // Configurações do equipamento
+  craneModel         String
+  boomLength         Decimal     @db.Decimal(8, 2)
+  towerHeight        Decimal     @db.Decimal(8, 2)
+  maxLoad            Decimal     @db.Decimal(10, 2)
+  tipLoad            Decimal     @db.Decimal(10, 2)
+  
+  // Internacional
+  country            String      @default("Brasil")
+  currency           Currency    @default(BRL)
+  exchangeRate       Decimal?    @db.Decimal(10, 4)
+  incoterm           Incoterm?
+  deliveryLocation   String?
+  includesFreight    Boolean     @default(false)
+  freightValue       Decimal?    @db.Decimal(12, 2)
+  includesInsurance  Boolean     @default(false)
+  insuranceValue     Decimal?    @db.Decimal(12, 2)
+  ncmCode            String      @default("84262000")
+  
+  // Valores
+  subtotal           Decimal     @db.Decimal(12, 2)
+  totalDiscount      Decimal     @db.Decimal(12, 2)
+  finalTotal         Decimal     @db.Decimal(12, 2)
+  
+  // Condições comerciais
+  deliveryDays       Int         @default(120)
+  validityDays       Int         @default(15)
+  downPaymentPercent Decimal     @db.Decimal(5, 2)
+  remainingPercent   Decimal     @db.Decimal(5, 2)
+  hasFinancing       Boolean     @default(false)
+  paymentNotes       String?     @db.Text
+  
+  // PDF
+  pdfPath            String?
+  pdfHash            String?
+  pdfGeneratedAt     DateTime?
+  
+  // Observações
+  notes              String?     @db.Text
+  
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+  finalizedAt        DateTime?
+
+  // Relações
+  client             Client      @relation(fields: [clientId], references: [id])
+  owner              User        @relation(fields: [ownerId], references: [id])
+  lead               Lead?       @relation(fields: [leadId], references: [id])
+  items              QuoteItem[]
+
+  @@map("quotes")
+}
+
+// ============= ITENS DO ORÇAMENTO =============
+model QuoteItem {
+  id              String   @id @default(cuid())
+  quoteId         String
+  productId       String
+  productName     String   // Snapshot do nome no momento
+  quantity        Int
+  unitPrice       Decimal  @db.Decimal(12, 2)
+  discountPercent Decimal  @db.Decimal(5, 2) @default(0)
+  discountValue   Decimal  @db.Decimal(12, 2) @default(0)
+  total           Decimal  @db.Decimal(12, 2)
+  notes           String?
+
+  // Relações
+  quote           Quote    @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  product         Product  @relation(fields: [productId], references: [id])
+
+  @@map("quote_items")
+}
+
+// ============= TEMPLATES DE PROPOSTA =============
+model ProposalTemplate {
+  id                    String   @id @default(cuid())
+  version               Int      @default(1)
+  commercialConditions  String   @db.Text
+  clientResponsibility  String   @db.Text
+  soimaResponsibility   String   @db.Text
+  warranty              String   @db.Text
+  bankDetails           String   @db.Text
+  fixedNotes            String?  @db.Text
+  isActive              Boolean  @default(true)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@map("proposal_templates")
+}
+
+// ============= AUDITORIA =============
+model AuditLog {
+  id         String      @id @default(cuid())
+  userId     String
+  action     AuditAction
+  entityType String
+  entityId   String
+  before     Json?
+  after      Json?
+  ip         String?
+  createdAt  DateTime    @default(now())
+
+  // Relações
+  user       User        @relation(fields: [userId], references: [id])
+
+  @@map("audit_logs")
+}
